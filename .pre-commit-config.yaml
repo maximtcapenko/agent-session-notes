@@ -1,0 +1,7 @@
+repos:
+  - repo: local
+    hooks:
+      - id: tests
+        name: Run tests
+        entry: scripts/precommit-test.sh
+        language: system

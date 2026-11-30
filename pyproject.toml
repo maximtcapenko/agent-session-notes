@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "session-notes-mcp"
+version = "0.1.0"
+description = "Local MCP server for session notes and highlights"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.3,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "pre-commit>=4,<5"]
+
+[project.scripts]
+session-notes-mcp = "mcp_server:main"
+session-notes = "session_notes:main"
+
+[tool.hatch.build.targets.wheel]
+sources = ["src"]
+include = ["src/session_notes.py", "src/mcp_server.py"]
