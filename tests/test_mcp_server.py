@@ -52,6 +52,23 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                 result = await client.call_tool("load_highlight", {"highlight_id": 999})
                 self.assertTrue(result.is_error)
                 self.assertIn("no such highlight", result.content[0].text)
+
+                result = await client.call_tool("list_bookmarks", {"only_unseen": True})
+                self.assertIn("Bookmark", result.content[0].text)
+                result = await client.call_tool("mark_bookmark_seen", {"note_id": 1, "session_id": "viewer"})
+                self.assertIn("marked note 1 as seen by viewer", result.content[0].text)
+                result = await client.call_tool("list_bookmarks", {"only_unseen": True})
+                self.assertNotIn("Bookmark", result.content[0].text)
+                result = await client.call_tool("mark_bookmark_seen", {"note_id": 1})
+                self.assertIn("unmarked note 1 as seen", result.content[0].text)
+                result = await client.call_tool("list_bookmarks", {"only_unseen": True})
+                self.assertIn("Bookmark", result.content[0].text)
+
+                result = await client.call_tool("mark_highlight_seen", {"highlight_id": 1, "session_id": "viewer"})
+                self.assertIn("marked highlight 1 as seen by viewer", result.content[0].text)
+                result = await client.call_tool("list_highlights", {"only_unseen": True})
+                self.assertEqual(result.content[0].text, "no highlights found")
+
                 self.assertTrue((Path(temp) / ".session-notes" / "notes.db").exists())
 
     async def test_sigint_and_sigterm_exit_cleanly(self):

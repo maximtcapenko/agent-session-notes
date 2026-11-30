@@ -151,6 +151,20 @@ def connect() -> sqlite3.Connection:
             PRIMARY KEY (note_id, highlight_id)
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS note_seen (
+            note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            seen_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS highlight_seen (
+            highlight_id INTEGER PRIMARY KEY REFERENCES highlights(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            seen_at TEXT NOT NULL
+        )"""
+    )
     conn.commit()
     return conn
 
@@ -258,29 +272,65 @@ def note_remove_from_group(conn: sqlite3.Connection, args: argparse.Namespace, *
     print(f"removed note {args.note_id} from its group")
 
 
+def note_mark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    if not args.session_id.strip():
+        print("session ID is empty; provide the session ID that saw it", file=error or sys.stderr)
+        raise SessionNotesError()
+    if conn.execute("SELECT 1 FROM notes WHERE id = ?", (args.note_id,)).fetchone() is None:
+        print(f"no such note: {args.note_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    conn.execute(
+        """INSERT INTO note_seen (note_id, session_id, seen_at) VALUES (?, ?, ?)
+           ON CONFLICT(note_id) DO UPDATE SET session_id = excluded.session_id, seen_at = excluded.seen_at""",
+        (args.note_id, args.session_id, utcnow()),
+    )
+    conn.commit()
+    print(f"marked note {args.note_id} as seen by {args.session_id}")
+
+
+def note_unmark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    cur = conn.execute("DELETE FROM note_seen WHERE note_id = ?", (args.note_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        print(f"note {args.note_id} was not marked seen", file=error or sys.stderr)
+        raise SessionNotesError()
+    print(f"unmarked note {args.note_id} as seen")
+
+
 def note_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
     print = partial(builtin_print, file=output or sys.stdout)
     query = """
         SELECT notes.id, notes.created_at, notes.name, notes.short_context,
-               groups.name, notes.is_broken
-        FROM notes LEFT JOIN groups ON notes.group_id = groups.id
+               groups.name, notes.is_broken, note_seen.session_id, note_seen.seen_at
+        FROM notes
+        LEFT JOIN groups ON notes.group_id = groups.id
+        LEFT JOIN note_seen ON note_seen.note_id = notes.id
     """
     params: list = []
+    conditions = []
     if args.group:
-        query += " WHERE groups.name = ?"
+        conditions.append("groups.name = ?")
         params.append(args.group)
+    if getattr(args, "only_unseen", False):
+        conditions.append("note_seen.note_id IS NULL")
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     query += f" ORDER BY notes.{ORDER_COLUMNS[args.order_by]}"
 
     rows = conn.execute(query, params).fetchall()
     if not rows:
         print("no notes yet - create one with: note create <session_id> <name> <short_context>")
         return
-    for note_id, created_at, name, short_context, group_name, is_broken in rows:
+    for note_id, created_at, name, short_context, group_name, is_broken, seen_by, seen_at in rows:
         label = f"[{note_id}] {created_at} {name} - {short_context}"
         if group_name:
             label += f" (group: {group_name})"
         if is_broken:
             label += " [BROKEN: session not found]"
+        if seen_by:
+            label += f" (seen by {seen_by} at {seen_at})"
         print(label)
 
 
@@ -474,12 +524,41 @@ def highlight_create(conn: sqlite3.Connection, args: argparse.Namespace, *, outp
         print("source timestamp unavailable or ambiguous; link it to a note explicitly if needed")
 
 
+def highlight_mark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    if not args.session_id.strip():
+        print("session ID is empty; provide the session ID that saw it", file=error or sys.stderr)
+        raise SessionNotesError()
+    if conn.execute("SELECT 1 FROM highlights WHERE id = ?", (args.highlight_id,)).fetchone() is None:
+        print(f"no such highlight: {args.highlight_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    conn.execute(
+        """INSERT INTO highlight_seen (highlight_id, session_id, seen_at) VALUES (?, ?, ?)
+           ON CONFLICT(highlight_id) DO UPDATE SET session_id = excluded.session_id, seen_at = excluded.seen_at""",
+        (args.highlight_id, args.session_id, utcnow()),
+    )
+    conn.commit()
+    print(f"marked highlight {args.highlight_id} as seen by {args.session_id}")
+
+
+def highlight_unmark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    cur = conn.execute("DELETE FROM highlight_seen WHERE highlight_id = ?", (args.highlight_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        print(f"highlight {args.highlight_id} was not marked seen", file=error or sys.stderr)
+        raise SessionNotesError()
+    print(f"unmarked highlight {args.highlight_id} as seen")
+
+
 def highlight_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
     print = partial(builtin_print, file=output or sys.stdout)
     conn.create_function("casefold", 1, lambda value: value.casefold() if value is not None else "")
     query = """SELECT highlights.id, highlights.created_at, highlights.name,
-               highlights.purpose, groups.name FROM highlights
-               LEFT JOIN groups ON highlights.group_id = groups.id"""
+               highlights.purpose, groups.name, highlight_seen.session_id, highlight_seen.seen_at
+               FROM highlights
+               LEFT JOIN groups ON highlights.group_id = groups.id
+               LEFT JOIN highlight_seen ON highlight_seen.highlight_id = highlights.id"""
     params = []
     filters = []
     if args.group:
@@ -497,23 +576,33 @@ def highlight_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output
             for field in ("name", "purpose", "prompt", "context", "outcome", "side_effects")
         ) + ")")
         params.extend([args.search.casefold()] * 6)
+    if getattr(args, "only_unseen", False):
+        filters.append("highlight_seen.highlight_id IS NULL")
     if filters:
         query += " WHERE " + " AND ".join(filters)
     query += f" ORDER BY highlights.{ORDER_COLUMNS[args.order_by]}"
     rows = conn.execute(query, params).fetchall()
     if not rows:
         print("no highlights found")
-    for highlight_id, created_at, name, purpose, group in rows:
-        print(f"[{highlight_id}] {created_at} {name} - {purpose}" + (f" (group: {group})" if group else ""))
+    for highlight_id, created_at, name, purpose, group, seen_by, seen_at in rows:
+        label = f"[{highlight_id}] {created_at} {name} - {purpose}"
+        if group:
+            label += f" (group: {group})"
+        if seen_by:
+            label += f" (seen by {seen_by} at {seen_at})"
+        print(label)
 
 
 def highlight_load(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
     print = partial(builtin_print, file=output or sys.stdout)
     cursor = conn.execute(
         """SELECT highlights.id, highlights.name, purpose, prompt, context, outcome,
-                  side_effects, session_id, source_message_id, source_timestamp,
-                  groups.name AS group_name, highlights.created_at, highlights.updated_at
-           FROM highlights LEFT JOIN groups ON highlights.group_id = groups.id
+                  side_effects, highlights.session_id, source_message_id, source_timestamp,
+                  groups.name AS group_name, highlights.created_at, highlights.updated_at,
+                  highlight_seen.session_id AS seen_by, highlight_seen.seen_at AS seen_at
+           FROM highlights
+           LEFT JOIN groups ON highlights.group_id = groups.id
+           LEFT JOIN highlight_seen ON highlight_seen.highlight_id = highlights.id
            WHERE highlights.id = ?""", (args.highlight_id,)
     )
     row = cursor.fetchone()
@@ -619,8 +708,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("note_id", type=int)
     p.set_defaults(func=note_remove_from_group)
 
+    p = note_sub.add_parser("mark-seen")
+    p.add_argument("note_id", type=int)
+    p.add_argument("session_id")
+    p.set_defaults(func=note_mark_seen)
+
+    p = note_sub.add_parser("unmark-seen")
+    p.add_argument("note_id", type=int)
+    p.set_defaults(func=note_unmark_seen)
+
     p = note_sub.add_parser("list")
     p.add_argument("--group")
+    p.add_argument("--only-unseen", action="store_true")
     p.add_argument("--order-by", choices=ORDER_COLUMNS.keys(), default="created_at")
     p.set_defaults(func=note_list)
 
@@ -635,6 +734,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--session", help="filter by exact source session ID")
     p.add_argument("--name", help="filter by name substring")
     p.add_argument("--search", help="search highlight text")
+    p.add_argument("--only-unseen", action="store_true")
     p.add_argument("--order-by", choices=ORDER_COLUMNS.keys(), default="created_at")
     p.set_defaults(func=highlight_list)
 
@@ -648,6 +748,15 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("highlight_id", type=int)
         p.add_argument("note_id", type=int)
         p.set_defaults(func=func)
+
+    p = highlight_sub.add_parser("mark-seen")
+    p.add_argument("highlight_id", type=int)
+    p.add_argument("session_id")
+    p.set_defaults(func=highlight_mark_seen)
+
+    p = highlight_sub.add_parser("unmark-seen")
+    p.add_argument("highlight_id", type=int)
+    p.set_defaults(func=highlight_unmark_seen)
 
     group_parser = subparsers.add_parser("group")
     group_sub = group_parser.add_subparsers(dest="action", required=True)

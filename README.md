@@ -87,10 +87,11 @@ Tag the current moment (an agent reads its own session id, e.g.
 .venv/bin/session-notes note create <session_id> "<name>" "<short_context>" [--group <group>]
 ```
 
-List notes, optionally filtered to one group, ordered by creation time or name:
+List notes, optionally filtered to one group or to only those not yet marked
+seen, ordered by creation time or name:
 
 ```bash
-.venv/bin/session-notes note list [--group <group>] [--order-by created_at|name]
+.venv/bin/session-notes note list [--group <group>] [--only-unseen] [--order-by created_at|name]
 ```
 
 Read the original session's conversation from a note onward:
@@ -106,6 +107,13 @@ Rename or delete a note, or move it in or out of a group:
 .venv/bin/session-notes note delete <id>
 .venv/bin/session-notes note add-to-group <id> <group>
 .venv/bin/session-notes note remove-from-group <id>
+```
+
+Mark a note as seen by a session, or unmark it:
+
+```bash
+.venv/bin/session-notes note mark-seen <id> <session_id>
+.venv/bin/session-notes note unmark-seen <id>
 ```
 
 Groups are created automatically the first time a note or highlight references them.
@@ -127,13 +135,15 @@ standard input:
 
 ```bash
 .venv/bin/session-notes highlight create < highlight.json
-.venv/bin/session-notes highlight list [--group <group>] [--session <session_id>] [--name <text>] [--search <text>] [--order-by created_at|name]
+.venv/bin/session-notes highlight list [--group <group>] [--session <session_id>] [--name <text>] [--search <text>] [--only-unseen] [--order-by created_at|name]
 .venv/bin/session-notes highlight load <id>
 .venv/bin/session-notes highlight delete <id>
 .venv/bin/session-notes note highlights <note_id>
 .venv/bin/session-notes note bookmarks <note_id>
 .venv/bin/session-notes highlight link <highlight_id> <note_id>
 .venv/bin/session-notes highlight unlink <highlight_id> <note_id>
+.venv/bin/session-notes highlight mark-seen <id> <session_id>
+.venv/bin/session-notes highlight unmark-seen <id>
 ```
 
 Example `highlight.json`:
@@ -169,6 +179,10 @@ an explicit link, so a timestamp match may still appear.
 Loading a note also lists later bookmarks from the same session; `note bookmarks`
 lists them without loading the transcript.
 
+`mark-seen` records which session saw a note or highlight and when; `unmark-seen`
+clears it. `--only-unseen` on either `list` command restricts to items with no
+seen record. Listings show `(seen by <session_id> at <timestamp>)` when set.
+
 ## Schema
 
 ```
@@ -177,6 +191,8 @@ notes:  id, session_id, name, short_context, group_id, created_at, updated_at, s
 highlights: id, name, purpose, prompt, context, outcome, side_effects, session_id,
             source_message_id, source_timestamp, group_id, created_at, updated_at, tags
 note_highlights: note_id, highlight_id (explicit links)
+note_seen: note_id, session_id, seen_at
+highlight_seen: highlight_id, session_id, seen_at
 ```
 
 `is_broken` is set when `note load` can't find the session's transcript file
