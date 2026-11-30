@@ -181,6 +181,76 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn("no such note: 404", error.getvalue())
         conn.close()
 
+    def test_mark_and_unmark_seen_filters_lists(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(notes, "DB_FILE", Path(temp) / "notes.db"):
+            conn = notes.connect()
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_create(conn, Namespace(session_id="session", name="note", short_context="context", group=None, source_prompt=None, source_timestamp=None))
+                payload = {"name": "highlight", "purpose": "purpose", "prompt": "prompt", "context": "context", "outcome": "outcome", "session_id": "session"}
+                with patch("sys.stdin", io.StringIO(json.dumps(payload))):
+                    notes.highlight_create(conn, Namespace())
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, only_unseen=True, order_by="created_at"))
+            self.assertIn("[1]", output.getvalue())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_list(conn, Namespace(group=None, session=None, name=None, search=None, only_unseen=True, order_by="created_at"))
+            self.assertIn("[1]", output.getvalue())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_mark_seen(conn, Namespace(note_id=1, session_id="viewer-session"))
+                notes.highlight_mark_seen(conn, Namespace(highlight_id=1, session_id="viewer-session"))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, only_unseen=False, order_by="created_at"))
+            self.assertIn("seen by viewer-session", output.getvalue())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, only_unseen=True, order_by="created_at"))
+            self.assertNotIn("[1]", output.getvalue())
+            self.assertIn("no notes yet", output.getvalue())
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_list(conn, Namespace(group=None, session=None, name=None, search=None, only_unseen=False, order_by="created_at"))
+            self.assertIn("seen by viewer-session", output.getvalue())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_list(conn, Namespace(group=None, session=None, name=None, search=None, only_unseen=True, order_by="created_at"))
+            self.assertIn("no highlights found", output.getvalue())
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_load(conn, Namespace(highlight_id=1))
+            self.assertEqual(json.loads(output.getvalue())["seen_by"], "viewer-session")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_unmark_seen(conn, Namespace(note_id=1))
+                notes.highlight_unmark_seen(conn, Namespace(highlight_id=1))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, only_unseen=True, order_by="created_at"))
+            self.assertIn("[1]", output.getvalue())
+            conn.close()
+
+    def test_mark_seen_rejects_missing_id_and_unmark_rejects_unseen(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, session_id TEXT, name TEXT, short_context TEXT, group_id INTEGER, created_at TEXT, updated_at TEXT, source_timestamp TEXT)")
+        conn.execute("CREATE TABLE note_seen (note_id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seen_at TEXT NOT NULL)")
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+            notes.note_mark_seen(conn, Namespace(note_id=404, session_id="viewer"))
+        self.assertIn("no such note: 404", error.getvalue())
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+            notes.note_unmark_seen(conn, Namespace(note_id=404))
+        self.assertIn("not marked seen", error.getvalue())
+        conn.close()
+
     def test_load_claude_and_codex_transcripts(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

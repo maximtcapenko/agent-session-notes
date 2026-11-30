@@ -37,9 +37,10 @@ def create_bookmark(session_id: str, name: str, short_context: str, group: str |
 
 
 @server.tool()
-def list_bookmarks(group: str | None = None, order_by: Literal["created_at", "name"] = "created_at") -> str:
-    """List bookmarks, optionally filtered by group."""
-    return run_operation(backend.note_list, group=group, order_by=order_by)
+def list_bookmarks(group: str | None = None, order_by: Literal["created_at", "name"] = "created_at",
+                   only_unseen: bool = False) -> str:
+    """List bookmarks, optionally filtered by group or restricted to those not yet marked seen."""
+    return run_operation(backend.note_list, group=group, order_by=order_by, only_unseen=only_unseen)
 
 
 @server.tool()
@@ -81,6 +82,14 @@ def set_bookmark_group(note_id: int, group: str | None = None) -> str:
 
 
 @server.tool()
+def mark_bookmark_seen(note_id: int, session_id: str | None = None) -> str:
+    """Mark a bookmark as seen by a session, or clear it when session_id is omitted."""
+    if session_id is None:
+        return run_operation(backend.note_unmark_seen, note_id=note_id)
+    return run_operation(backend.note_mark_seen, note_id=note_id, session_id=session_id)
+
+
+@server.tool()
 def create_highlight(name: str, purpose: str, prompt: str, context: str, outcome: str,
                      session_id: str, side_effects: str = "", group: str | None = None,
                      source_message_id: str | None = None, source_timestamp: str | None = None) -> str:
@@ -94,9 +103,11 @@ def create_highlight(name: str, purpose: str, prompt: str, context: str, outcome
 @server.tool()
 def list_highlights(group: str | None = None, session: str | None = None,
                     name: str | None = None, search: str | None = None,
-                    order_by: Literal["created_at", "name"] = "created_at") -> str:
-    """List highlights. Combine exact group/session filters with case-insensitive text filters."""
-    return run_operation(backend.highlight_list, group=group, session=session, name=name, search=search, order_by=order_by)
+                    order_by: Literal["created_at", "name"] = "created_at",
+                    only_unseen: bool = False) -> str:
+    """List highlights. Combine exact group/session filters with case-insensitive text filters, or restrict to those not yet marked seen."""
+    return run_operation(backend.highlight_list, group=group, session=session, name=name, search=search,
+                         order_by=order_by, only_unseen=only_unseen)
 
 
 @server.tool()
@@ -121,6 +132,14 @@ def link_highlight(highlight_id: int, note_id: int) -> str:
 def unlink_highlight(highlight_id: int, note_id: int) -> str:
     """Remove an explicit link; timestamp-based matches may still appear."""
     return run_operation(backend.highlight_unlink, highlight_id=highlight_id, note_id=note_id)
+
+
+@server.tool()
+def mark_highlight_seen(highlight_id: int, session_id: str | None = None) -> str:
+    """Mark a highlight as seen by a session, or clear it when session_id is omitted."""
+    if session_id is None:
+        return run_operation(backend.highlight_unmark_seen, highlight_id=highlight_id)
+    return run_operation(backend.highlight_mark_seen, highlight_id=highlight_id, session_id=session_id)
 
 
 @server.tool()
