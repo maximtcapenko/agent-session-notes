@@ -71,6 +71,20 @@ Use `link_highlight` to attach a highlight to a bookmark when requested,
 including when its timestamp is unavailable. `unlink_highlight` removes an
 explicit link; a timestamp-based match may still appear.
 
+A highlight's `prompt` never changes, but its `context`, `outcome`, and
+`side_effects` can be revised later with `update_highlight` (at least one of
+those three fields) while every prior revision is kept. Pass `reason` to
+record why the revision was made. `load_highlight` always returns the latest
+version plus its `version` number; use `list_highlight_versions` to see the
+full chain (each version's context, outcome, side effects, reason, and
+timestamp) only when asked for history.
+
+`mark_highlight_seen` records a review by a session, optionally with a
+`reason`, and keeps every past review rather than overwriting the last one.
+Omitting `session_id` undoes only the most recent review, not the whole
+history. Use `list_highlight_seen_history` to see all past reviews when
+asked; listings and `load_highlight` show only the latest one.
+
 ## Managing bookmarks and groups
 
 Use `rename_bookmark`, `delete_bookmark`, and `set_bookmark_group` to manage

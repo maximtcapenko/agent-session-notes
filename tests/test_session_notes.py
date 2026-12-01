@@ -237,6 +237,116 @@ class TranscriptTests(unittest.TestCase):
             self.assertIn("[1]", output.getvalue())
             conn.close()
 
+    def test_highlight_update_builds_version_history(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(notes, "DB_FILE", Path(temp) / "notes.db"):
+            conn = notes.connect()
+            payload = {"name": "highlight", "purpose": "purpose", "prompt": "prompt", "context": "v1 context", "outcome": "v1 outcome", "session_id": "session"}
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_create(conn, Namespace())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_update(conn, Namespace(highlight_id=1, context="v2 context", outcome=None, side_effects=None, reason="learned more"))
+                notes.highlight_update(conn, Namespace(highlight_id=1, context=None, outcome="v3 outcome", side_effects="cleanup", reason=None))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_load(conn, Namespace(highlight_id=1))
+            loaded = json.loads(output.getvalue())
+            self.assertEqual(loaded["version"], 3)
+            self.assertEqual(loaded["context"], "v2 context")
+            self.assertEqual(loaded["outcome"], "v3 outcome")
+            self.assertEqual(loaded["side_effects"], "cleanup")
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_history(conn, Namespace(highlight_id=1))
+            versions = json.loads(output.getvalue())
+            self.assertEqual([v["version"] for v in versions], [1, 2, 3])
+            self.assertEqual(versions[0]["context"], "v1 context")
+            self.assertEqual(versions[1]["reason"], "learned more")
+            self.assertIsNone(versions[2]["reason"])
+            conn.close()
+
+    def test_highlight_update_rejects_missing_id_and_empty_update(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(notes, "DB_FILE", Path(temp) / "notes.db"):
+            conn = notes.connect()
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+                notes.highlight_update(conn, Namespace(highlight_id=404, context="x", outcome=None, side_effects=None, reason=None))
+            self.assertIn("no such highlight: 404", error.getvalue())
+
+            payload = {"name": "highlight", "purpose": "purpose", "prompt": "prompt", "context": "context", "outcome": "outcome", "session_id": "session"}
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_create(conn, Namespace())
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+                notes.highlight_update(conn, Namespace(highlight_id=1, context=None, outcome=None, side_effects=None, reason=None))
+            self.assertIn("provide at least one of", error.getvalue())
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+                notes.highlight_history(conn, Namespace(highlight_id=404))
+            self.assertIn("no such highlight: 404", error.getvalue())
+            conn.close()
+
+    def test_highlight_seen_keeps_history_and_unmark_removes_latest_only(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(notes, "DB_FILE", Path(temp) / "notes.db"):
+            conn = notes.connect()
+            payload = {"name": "highlight", "purpose": "purpose", "prompt": "prompt", "context": "context", "outcome": "outcome", "session_id": "session"}
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_create(conn, Namespace())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_mark_seen(conn, Namespace(highlight_id=1, session_id="alice", reason="first pass"))
+                notes.highlight_mark_seen(conn, Namespace(highlight_id=1, session_id="bob", reason=None))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_seen_history(conn, Namespace(highlight_id=1))
+            history = output.getvalue()
+            self.assertIn("seen by alice - first pass", history)
+            self.assertIn("seen by bob", history)
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_list(conn, Namespace(group=None, session=None, name=None, search=None, only_unseen=False, order_by="created_at"))
+            self.assertIn("seen by bob", output.getvalue())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.highlight_unmark_seen(conn, Namespace(highlight_id=1))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_seen_history(conn, Namespace(highlight_id=1))
+            history = output.getvalue()
+            self.assertIn("seen by alice - first pass", history)
+            self.assertNotIn("seen by bob", history)
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.highlight_list(conn, Namespace(group=None, session=None, name=None, search=None, only_unseen=False, order_by="created_at"))
+            self.assertIn("seen by alice", output.getvalue())
+            conn.close()
+
+    def test_highlight_seen_schema_migrates_from_old_single_row_table(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "notes.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]')")
+            conn.execute("CREATE TABLE highlights (id INTEGER PRIMARY KEY, name TEXT, purpose TEXT, prompt TEXT, context TEXT, outcome TEXT, side_effects TEXT, session_id TEXT, source_message_id TEXT, source_timestamp TEXT, group_id INTEGER, created_at TEXT, updated_at TEXT, tags TEXT NOT NULL DEFAULT '[]')")
+            conn.execute("INSERT INTO highlights (id, name, purpose, prompt, context, outcome, side_effects, session_id, created_at, updated_at) VALUES (1, 'old', 'purpose', 'prompt', 'context', 'outcome', '', 'session', 'now', 'now')")
+            conn.execute("CREATE TABLE highlight_seen (highlight_id INTEGER PRIMARY KEY REFERENCES highlights(id) ON DELETE CASCADE, session_id TEXT NOT NULL, seen_at TEXT NOT NULL)")
+            conn.execute("INSERT INTO highlight_seen (highlight_id, session_id, seen_at) VALUES (1, 'carol', '2026-01-01T00:00:00Z')")
+            conn.commit()
+            conn.close()
+            with patch.object(notes, "DB_FILE", db):
+                conn = notes.connect()
+                row = conn.execute("SELECT highlight_id, session_id, seen_at, reason FROM highlight_seen").fetchone()
+                self.assertEqual(row, (1, "carol", "2026-01-01T00:00:00Z", None))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    notes.highlight_mark_seen(conn, Namespace(highlight_id=1, session_id="dave", reason="second look"))
+                self.assertEqual(conn.execute("SELECT count(*) FROM highlight_seen").fetchone()[0], 2)
+                conn.close()
+
     def test_mark_seen_rejects_missing_id_and_unmark_rejects_unseen(self):
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, session_id TEXT, name TEXT, short_context TEXT, group_id INTEGER, created_at TEXT, updated_at TEXT, source_timestamp TEXT)")

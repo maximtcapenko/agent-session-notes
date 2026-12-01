@@ -69,6 +69,28 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                 result = await client.call_tool("list_highlights", {"only_unseen": True})
                 self.assertEqual(result.content[0].text, "no highlights found")
 
+                result = await client.call_tool("update_highlight", {"highlight_id": 1, "outcome": "fixed and verified", "reason": "double-checked"})
+                self.assertIn("updated highlight 1 to version 2", result.content[0].text)
+                result = await client.call_tool("list_highlight_versions", {"highlight_id": 1})
+                versions = json.loads(result.content[0].text)
+                self.assertEqual([v["version"] for v in versions], [1, 2])
+                self.assertEqual(versions[1]["reason"], "double-checked")
+                result = await client.call_tool("load_highlight", {"highlight_id": 1})
+                self.assertEqual(json.loads(result.content[0].text)["outcome"], "fixed and verified")
+
+                result = await client.call_tool("mark_highlight_seen", {"highlight_id": 1, "session_id": "second-viewer", "reason": "re-review"})
+                self.assertIn("marked highlight 1 as seen by second-viewer (re-review)", result.content[0].text)
+                result = await client.call_tool("list_highlight_seen_history", {"highlight_id": 1})
+                history = result.content[0].text
+                self.assertIn("seen by viewer", history)
+                self.assertIn("seen by second-viewer - re-review", history)
+                result = await client.call_tool("mark_highlight_seen", {"highlight_id": 1})
+                self.assertIn("removed most recent review", result.content[0].text)
+                result = await client.call_tool("list_highlight_seen_history", {"highlight_id": 1})
+                history = result.content[0].text
+                self.assertIn("seen by viewer", history)
+                self.assertNotIn("second-viewer", history)
+
                 self.assertTrue((Path(temp) / ".session-notes" / "notes.db").exists())
 
     async def test_sigint_and_sigterm_exit_cleanly(self):
