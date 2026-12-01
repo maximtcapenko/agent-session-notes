@@ -117,6 +117,26 @@ def load_highlight(highlight_id: int) -> str:
 
 
 @server.tool()
+def update_highlight(highlight_id: int, context: str | None = None, outcome: str | None = None,
+                     side_effects: str | None = None, reason: str | None = None) -> str:
+    """Edit a highlight's context, outcome, and/or side effects, keeping prior versions in its history."""
+    return run_operation(backend.highlight_update, highlight_id=highlight_id, context=context,
+                         outcome=outcome, side_effects=side_effects, reason=reason)
+
+
+@server.tool()
+def list_highlight_versions(highlight_id: int) -> str:
+    """List a highlight's version history (context, outcome, side effects, and edit reason per version)."""
+    return run_operation(backend.highlight_history, highlight_id=highlight_id)
+
+
+@server.tool()
+def list_highlight_seen_history(highlight_id: int) -> str:
+    """List every time a highlight was marked seen, with the session and optional reason."""
+    return run_operation(backend.highlight_seen_history, highlight_id=highlight_id)
+
+
+@server.tool()
 def delete_highlight(highlight_id: int) -> str:
     """Delete a highlight and its explicit bookmark links."""
     return run_operation(backend.highlight_delete, highlight_id=highlight_id)
@@ -135,11 +155,13 @@ def unlink_highlight(highlight_id: int, note_id: int) -> str:
 
 
 @server.tool()
-def mark_highlight_seen(highlight_id: int, session_id: str | None = None) -> str:
-    """Mark a highlight as seen by a session, or clear it when session_id is omitted."""
+def mark_highlight_seen(highlight_id: int, session_id: str | None = None, reason: str | None = None) -> str:
+    """Mark a highlight as seen by a session, optionally with a reason; omitting session_id removes the most recent review instead."""
     if session_id is None:
+        if reason is not None:
+            raise ToolError("reason requires session_id")
         return run_operation(backend.highlight_unmark_seen, highlight_id=highlight_id)
-    return run_operation(backend.highlight_mark_seen, highlight_id=highlight_id, session_id=session_id)
+    return run_operation(backend.highlight_mark_seen, highlight_id=highlight_id, session_id=session_id, reason=reason)
 
 
 @server.tool()

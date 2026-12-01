@@ -137,13 +137,16 @@ standard input:
 .venv/bin/session-notes highlight create < highlight.json
 .venv/bin/session-notes highlight list [--group <group>] [--session <session_id>] [--name <text>] [--search <text>] [--only-unseen] [--order-by created_at|name]
 .venv/bin/session-notes highlight load <id>
+.venv/bin/session-notes highlight update <id> [--context <text>] [--outcome <text>] [--side-effects <text>] [--reason <text>]
+.venv/bin/session-notes highlight versions <id>
 .venv/bin/session-notes highlight delete <id>
 .venv/bin/session-notes note highlights <note_id>
 .venv/bin/session-notes note bookmarks <note_id>
 .venv/bin/session-notes highlight link <highlight_id> <note_id>
 .venv/bin/session-notes highlight unlink <highlight_id> <note_id>
-.venv/bin/session-notes highlight mark-seen <id> <session_id>
+.venv/bin/session-notes highlight mark-seen <id> <session_id> [--reason <text>]
 .venv/bin/session-notes highlight unmark-seen <id>
+.venv/bin/session-notes highlight seen-history <id>
 ```
 
 Example `highlight.json`:
@@ -179,20 +182,34 @@ an explicit link, so a timestamp match may still appear.
 Loading a note also lists later bookmarks from the same session; `note bookmarks`
 lists them without loading the transcript.
 
-`mark-seen` records which session saw a note or highlight and when; `unmark-seen`
-clears it. `--only-unseen` on either `list` command restricts to items with no
-seen record. Listings show `(seen by <session_id> at <timestamp>)` when set.
+A highlight's `prompt` stays fixed, but `highlight update` can revise its
+`context`, `outcome`, and/or `side_effects` later (at least one must be
+given), optionally with `--reason` explaining why. Every revision is kept as
+a new version rather than overwritten; `highlight load` always shows the
+latest version plus its `version` number, and `highlight versions` prints the
+full chain (every version's context, outcome, side effects, reason, and
+timestamp).
+
+`mark-seen` on a note records which session saw it and when, overwriting any
+previous record; `unmark-seen` clears it. On a highlight, `mark-seen` instead
+appends a new review (with an optional `--reason`) to its history rather than
+overwriting the last one, and `unmark-seen` removes only the most recent
+review (the item goes back to unseen if that was the only one). `highlight
+seen-history` lists every past review; `--only-unseen` on `list` and
+`highlight load` both consider only the most recent review. Listings show
+`(seen by <session_id> at <timestamp>)` when set.
 
 ## Schema
 
 ```
 groups: id, name, created_at, updated_at, tags
 notes:  id, session_id, name, short_context, group_id, created_at, updated_at, source_timestamp, is_broken, tags
-highlights: id, name, purpose, prompt, context, outcome, side_effects, session_id,
+highlights: id, name, purpose, prompt, context, outcome, side_effects, version, session_id,
             source_message_id, source_timestamp, group_id, created_at, updated_at, tags
+highlight_versions: id, highlight_id, version, context, outcome, side_effects, reason, created_at
 note_highlights: note_id, highlight_id (explicit links)
 note_seen: note_id, session_id, seen_at
-highlight_seen: highlight_id, session_id, seen_at
+highlight_seen: id, highlight_id, session_id, seen_at, reason
 ```
 
 `is_broken` is set when `note load` can't find the session's transcript file

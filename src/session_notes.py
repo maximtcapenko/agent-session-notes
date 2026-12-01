@@ -134,6 +134,7 @@ def connect() -> sqlite3.Connection:
             context TEXT NOT NULL,
             outcome TEXT NOT NULL,
             side_effects TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1,
             session_id TEXT NOT NULL,
             source_message_id TEXT,
             source_timestamp TEXT,
@@ -141,6 +142,23 @@ def connect() -> sqlite3.Connection:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             tags TEXT NOT NULL DEFAULT '[]'
+        )
+        """
+    )
+    if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(highlights)")}:
+        conn.execute("ALTER TABLE highlights ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS highlight_versions (
+            id INTEGER PRIMARY KEY,
+            highlight_id INTEGER NOT NULL REFERENCES highlights(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            context TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            side_effects TEXT NOT NULL DEFAULT '',
+            reason TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (highlight_id, version)
         )
         """
     )
@@ -160,11 +178,30 @@ def connect() -> sqlite3.Connection:
     )
     conn.execute(
         """CREATE TABLE IF NOT EXISTS highlight_seen (
-            highlight_id INTEGER PRIMARY KEY REFERENCES highlights(id) ON DELETE CASCADE,
+            id INTEGER PRIMARY KEY,
+            highlight_id INTEGER NOT NULL REFERENCES highlights(id) ON DELETE CASCADE,
             session_id TEXT NOT NULL,
-            seen_at TEXT NOT NULL
+            seen_at TEXT NOT NULL,
+            reason TEXT
         )"""
     )
+    highlight_seen_columns = conn.execute("PRAGMA table_info(highlight_seen)").fetchall()
+    if any(column[1] == "highlight_id" and column[5] == 1 for column in highlight_seen_columns):
+        conn.execute("ALTER TABLE highlight_seen RENAME TO highlight_seen_old")
+        conn.execute(
+            """CREATE TABLE highlight_seen (
+                id INTEGER PRIMARY KEY,
+                highlight_id INTEGER NOT NULL REFERENCES highlights(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                seen_at TEXT NOT NULL,
+                reason TEXT
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO highlight_seen (highlight_id, session_id, seen_at)
+               SELECT highlight_id, session_id, seen_at FROM highlight_seen_old"""
+        )
+        conn.execute("DROP TABLE highlight_seen_old")
     conn.commit()
     return conn
 
@@ -509,19 +546,76 @@ def highlight_create(conn: sqlite3.Connection, args: argparse.Namespace, *, outp
         timestamp = find_prompt_timestamp(data["session_id"], data["prompt"])
     group_id = get_or_create_group(conn, data["group"]) if data.get("group") else None
     now = utcnow()
+    side_effects = data.get("side_effects") or ""
     cur = conn.execute(
         """INSERT INTO highlights
-        (name, purpose, prompt, context, outcome, side_effects, session_id,
+        (name, purpose, prompt, context, outcome, side_effects, version, session_id,
          source_message_id, source_timestamp, group_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
         (data["name"], data["purpose"], data["prompt"], data["context"], data["outcome"],
-         data.get("side_effects") or "", data["session_id"], data.get("source_message_id"),
+         side_effects, data["session_id"], data.get("source_message_id"),
          timestamp, group_id, now, now),
     )
+    highlight_id = cur.lastrowid
+    conn.execute(
+        """INSERT INTO highlight_versions (highlight_id, version, context, outcome, side_effects, reason, created_at)
+           VALUES (?, 1, ?, ?, ?, NULL, ?)""",
+        (highlight_id, data["context"], data["outcome"], side_effects, now),
+    )
     conn.commit()
-    print(f"created highlight {cur.lastrowid}: {data['name']}")
+    print(f"created highlight {highlight_id}: {data['name']}")
     if timestamp is None:
         print("source timestamp unavailable or ambiguous; link it to a note explicitly if needed")
+
+
+def highlight_update(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    row = conn.execute(
+        "SELECT context, outcome, side_effects, version FROM highlights WHERE id = ?", (args.highlight_id,)
+    ).fetchone()
+    if row is None:
+        print(f"no such highlight: {args.highlight_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    context, outcome, side_effects, version = row
+    new_context = getattr(args, "context", None)
+    new_outcome = getattr(args, "outcome", None)
+    new_side_effects = getattr(args, "side_effects", None)
+    if new_context is None and new_outcome is None and new_side_effects is None:
+        print("provide at least one of --context, --outcome, --side-effects", file=error or sys.stderr)
+        raise SessionNotesError()
+    context = new_context if new_context is not None else context
+    outcome = new_outcome if new_outcome is not None else outcome
+    side_effects = new_side_effects if new_side_effects is not None else side_effects
+    new_version = version + 1
+    now = utcnow()
+    conn.execute(
+        "UPDATE highlights SET context = ?, outcome = ?, side_effects = ?, version = ?, updated_at = ? WHERE id = ?",
+        (context, outcome, side_effects, new_version, now, args.highlight_id),
+    )
+    conn.execute(
+        """INSERT INTO highlight_versions (highlight_id, version, context, outcome, side_effects, reason, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (args.highlight_id, new_version, context, outcome, side_effects, getattr(args, "reason", None), now),
+    )
+    conn.commit()
+    print(f"updated highlight {args.highlight_id} to version {new_version}")
+
+
+def highlight_history(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    if conn.execute("SELECT 1 FROM highlights WHERE id = ?", (args.highlight_id,)).fetchone() is None:
+        print(f"no such highlight: {args.highlight_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    rows = conn.execute(
+        """SELECT version, context, outcome, side_effects, reason, created_at
+           FROM highlight_versions WHERE highlight_id = ? ORDER BY version""",
+        (args.highlight_id,),
+    ).fetchall()
+    versions = [
+        dict(zip(("version", "context", "outcome", "side_effects", "reason", "created_at"), row))
+        for row in rows
+    ]
+    print(json.dumps(versions, ensure_ascii=False, indent=2))
 
 
 def highlight_mark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
@@ -532,33 +626,61 @@ def highlight_mark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, o
     if conn.execute("SELECT 1 FROM highlights WHERE id = ?", (args.highlight_id,)).fetchone() is None:
         print(f"no such highlight: {args.highlight_id}", file=error or sys.stderr)
         raise SessionNotesError()
+    reason = getattr(args, "reason", None)
     conn.execute(
-        """INSERT INTO highlight_seen (highlight_id, session_id, seen_at) VALUES (?, ?, ?)
-           ON CONFLICT(highlight_id) DO UPDATE SET session_id = excluded.session_id, seen_at = excluded.seen_at""",
-        (args.highlight_id, args.session_id, utcnow()),
+        "INSERT INTO highlight_seen (highlight_id, session_id, seen_at, reason) VALUES (?, ?, ?, ?)",
+        (args.highlight_id, args.session_id, utcnow(), reason),
     )
     conn.commit()
-    print(f"marked highlight {args.highlight_id} as seen by {args.session_id}")
+    suffix = f" ({reason})" if reason else ""
+    print(f"marked highlight {args.highlight_id} as seen by {args.session_id}{suffix}")
 
 
 def highlight_unmark_seen(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
     print = partial(builtin_print, file=output or sys.stdout)
-    cur = conn.execute("DELETE FROM highlight_seen WHERE highlight_id = ?", (args.highlight_id,))
-    conn.commit()
-    if cur.rowcount == 0:
+    row = conn.execute(
+        "SELECT id FROM highlight_seen WHERE highlight_id = ? ORDER BY seen_at DESC, id DESC LIMIT 1",
+        (args.highlight_id,),
+    ).fetchone()
+    if row is None:
         print(f"highlight {args.highlight_id} was not marked seen", file=error or sys.stderr)
         raise SessionNotesError()
-    print(f"unmarked highlight {args.highlight_id} as seen")
+    conn.execute("DELETE FROM highlight_seen WHERE id = ?", (row[0],))
+    conn.commit()
+    print(f"unmarked highlight {args.highlight_id} as seen (removed most recent review)")
+
+
+def highlight_seen_history(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    if conn.execute("SELECT 1 FROM highlights WHERE id = ?", (args.highlight_id,)).fetchone() is None:
+        print(f"no such highlight: {args.highlight_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    rows = conn.execute(
+        "SELECT session_id, seen_at, reason FROM highlight_seen WHERE highlight_id = ? ORDER BY seen_at, id",
+        (args.highlight_id,),
+    ).fetchall()
+    if not rows:
+        print(f"highlight {args.highlight_id} has no review history")
+        return
+    for session_id, seen_at, reason in rows:
+        label = f"{seen_at} seen by {session_id}"
+        if reason:
+            label += f" - {reason}"
+        print(label)
 
 
 def highlight_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
     print = partial(builtin_print, file=output or sys.stdout)
     conn.create_function("casefold", 1, lambda value: value.casefold() if value is not None else "")
     query = """SELECT highlights.id, highlights.created_at, highlights.name,
-               highlights.purpose, groups.name, highlight_seen.session_id, highlight_seen.seen_at
+               highlights.purpose, groups.name, latest_seen.session_id, latest_seen.seen_at
                FROM highlights
                LEFT JOIN groups ON highlights.group_id = groups.id
-               LEFT JOIN highlight_seen ON highlight_seen.highlight_id = highlights.id"""
+               LEFT JOIN (
+                   SELECT highlight_id, session_id, seen_at,
+                          ROW_NUMBER() OVER (PARTITION BY highlight_id ORDER BY seen_at DESC, id DESC) AS rn
+                   FROM highlight_seen
+               ) latest_seen ON latest_seen.highlight_id = highlights.id AND latest_seen.rn = 1"""
     params = []
     filters = []
     if args.group:
@@ -577,7 +699,7 @@ def highlight_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output
         ) + ")")
         params.extend([args.search.casefold()] * 6)
     if getattr(args, "only_unseen", False):
-        filters.append("highlight_seen.highlight_id IS NULL")
+        filters.append("NOT EXISTS (SELECT 1 FROM highlight_seen hs WHERE hs.highlight_id = highlights.id)")
     if filters:
         query += " WHERE " + " AND ".join(filters)
     query += f" ORDER BY highlights.{ORDER_COLUMNS[args.order_by]}"
@@ -597,12 +719,16 @@ def highlight_load(conn: sqlite3.Connection, args: argparse.Namespace, *, output
     print = partial(builtin_print, file=output or sys.stdout)
     cursor = conn.execute(
         """SELECT highlights.id, highlights.name, purpose, prompt, context, outcome,
-                  side_effects, highlights.session_id, source_message_id, source_timestamp,
+                  side_effects, highlights.version, highlights.session_id, source_message_id, source_timestamp,
                   groups.name AS group_name, highlights.created_at, highlights.updated_at,
-                  highlight_seen.session_id AS seen_by, highlight_seen.seen_at AS seen_at
+                  latest_seen.session_id AS seen_by, latest_seen.seen_at AS seen_at
            FROM highlights
            LEFT JOIN groups ON highlights.group_id = groups.id
-           LEFT JOIN highlight_seen ON highlight_seen.highlight_id = highlights.id
+           LEFT JOIN (
+               SELECT highlight_id, session_id, seen_at,
+                      ROW_NUMBER() OVER (PARTITION BY highlight_id ORDER BY seen_at DESC, id DESC) AS rn
+               FROM highlight_seen
+           ) latest_seen ON latest_seen.highlight_id = highlights.id AND latest_seen.rn = 1
            WHERE highlights.id = ?""", (args.highlight_id,)
     )
     row = cursor.fetchone()
@@ -738,7 +864,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--order-by", choices=ORDER_COLUMNS.keys(), default="created_at")
     p.set_defaults(func=highlight_list)
 
-    for action, func in (("load", highlight_load), ("delete", highlight_delete)):
+    for action, func in (("load", highlight_load), ("delete", highlight_delete), ("versions", highlight_history), ("seen-history", highlight_seen_history)):
         p = highlight_sub.add_parser(action)
         p.add_argument("highlight_id", type=int)
         p.set_defaults(func=func)
@@ -749,9 +875,18 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("note_id", type=int)
         p.set_defaults(func=func)
 
+    p = highlight_sub.add_parser("update")
+    p.add_argument("highlight_id", type=int)
+    p.add_argument("--context")
+    p.add_argument("--outcome")
+    p.add_argument("--side-effects", dest="side_effects")
+    p.add_argument("--reason")
+    p.set_defaults(func=highlight_update)
+
     p = highlight_sub.add_parser("mark-seen")
     p.add_argument("highlight_id", type=int)
     p.add_argument("session_id")
+    p.add_argument("--reason")
     p.set_defaults(func=highlight_mark_seen)
 
     p = highlight_sub.add_parser("unmark-seen")
