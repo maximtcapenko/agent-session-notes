@@ -206,6 +206,17 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def normalize_tags(tags: list[str] | None) -> list[str]:
+    if not tags:
+        return []
+    normalized = []
+    for tag in tags:
+        tag = tag.strip()
+        if tag and tag not in normalized:
+            normalized.append(tag)
+    return normalized
+
+
 def get_or_create_group(conn: sqlite3.Connection, name: str) -> int:
     row = conn.execute("SELECT id FROM groups WHERE name = ?", (name,)).fetchone()
     if row:
@@ -237,13 +248,14 @@ def note_create(conn: sqlite3.Connection, args: argparse.Namespace, *, output=No
             print("source timestamp must be an ISO 8601 timestamp", file=error or sys.stderr)
             raise SessionNotesError()
     group_id = get_or_create_group(conn, args.group) if args.group else None
+    tags = normalize_tags(getattr(args, "tags", None))
     now = utcnow()
     cur = conn.execute(
         """
-        INSERT INTO notes (session_id, name, short_context, group_id, created_at, updated_at, source_timestamp)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO notes (session_id, name, short_context, group_id, created_at, updated_at, source_timestamp, tags)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (args.session_id, args.name, args.short_context, group_id, now, now, source_timestamp),
+        (args.session_id, args.name, args.short_context, group_id, now, now, source_timestamp, json.dumps(tags)),
     )
     conn.commit()
     print(f"created note {cur.lastrowid}: {args.name}")
@@ -286,6 +298,23 @@ def note_delete(conn: sqlite3.Connection, args: argparse.Namespace, *, output=No
         print(f"no such note: {args.note_id}", file=error or sys.stderr)
         raise SessionNotesError()
     print(f"deleted note {args.note_id}")
+
+
+def note_set_tags(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
+    print = partial(builtin_print, file=output or sys.stdout)
+    tags = normalize_tags(args.tags)
+    cur = conn.execute(
+        "UPDATE notes SET tags = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(tags), utcnow(), args.note_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        print(f"no such note: {args.note_id}", file=error or sys.stderr)
+        raise SessionNotesError()
+    if tags:
+        print(f"set tags for note {args.note_id}: {', '.join(tags)}")
+    else:
+        print(f"cleared tags for note {args.note_id}")
 
 
 def note_add_to_group(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None, error=None) -> None:
@@ -340,7 +369,7 @@ def note_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None
     print = partial(builtin_print, file=output or sys.stdout)
     query = """
         SELECT notes.id, notes.created_at, notes.name, notes.short_context,
-               groups.name, notes.is_broken, note_seen.session_id, note_seen.seen_at
+               groups.name, notes.is_broken, note_seen.session_id, note_seen.seen_at, notes.tags
         FROM notes
         LEFT JOIN groups ON notes.group_id = groups.id
         LEFT JOIN note_seen ON note_seen.note_id = notes.id
@@ -350,6 +379,9 @@ def note_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None
     if args.group:
         conditions.append("groups.name = ?")
         params.append(args.group)
+    if getattr(args, "tag", None):
+        conditions.append("EXISTS (SELECT 1 FROM json_each(notes.tags) WHERE json_each.value = ?)")
+        params.append(args.tag)
     if getattr(args, "only_unseen", False):
         conditions.append("note_seen.note_id IS NULL")
     if conditions:
@@ -360,10 +392,13 @@ def note_list(conn: sqlite3.Connection, args: argparse.Namespace, *, output=None
     if not rows:
         print("no notes yet - create one with: note create <session_id> <name> <short_context>")
         return
-    for note_id, created_at, name, short_context, group_name, is_broken, seen_by, seen_at in rows:
+    for note_id, created_at, name, short_context, group_name, is_broken, seen_by, seen_at, tags_json in rows:
         label = f"[{note_id}] {created_at} {name} - {short_context}"
         if group_name:
             label += f" (group: {group_name})"
+        tags = json.loads(tags_json) if tags_json else []
+        if tags:
+            label += f" (tags: {', '.join(tags)})"
         if is_broken:
             label += " [BROKEN: session not found]"
         if seen_by:
@@ -789,6 +824,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("short_context")
     p.add_argument("--group")
+    p.add_argument("--tags", nargs="*")
     anchor = p.add_mutually_exclusive_group()
     anchor.add_argument("--source-timestamp")
     anchor.add_argument("--source-prompt")
@@ -799,6 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("short_context")
     p.add_argument("--group")
+    p.add_argument("--tags", nargs="*")
     anchor = p.add_mutually_exclusive_group()
     anchor.add_argument("--source-timestamp")
     anchor.add_argument("--source-prompt")
@@ -834,6 +871,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("note_id", type=int)
     p.set_defaults(func=note_remove_from_group)
 
+    p = note_sub.add_parser("set-tags")
+    p.add_argument("note_id", type=int)
+    p.add_argument("tags", nargs="*")
+    p.set_defaults(func=note_set_tags)
+
     p = note_sub.add_parser("mark-seen")
     p.add_argument("note_id", type=int)
     p.add_argument("session_id")
@@ -845,6 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = note_sub.add_parser("list")
     p.add_argument("--group")
+    p.add_argument("--tag")
     p.add_argument("--only-unseen", action="store_true")
     p.add_argument("--order-by", choices=ORDER_COLUMNS.keys(), default="created_at")
     p.set_defaults(func=note_list)

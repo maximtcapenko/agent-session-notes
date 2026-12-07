@@ -66,7 +66,7 @@ local pre-commit hook.
 Create a note using the current agent session ID:
 
 ```bash
-.venv/bin/session-notes note create-current --agent codex "<name>" "<short_context>" [--group <group>]
+.venv/bin/session-notes note create-current --agent codex "<name>" "<short_context>" [--group <group>] [--tags <tag> [<tag> ...]]
 ```
 
 Use `--agent claude` for Claude Code. The command uses the selected agent’s
@@ -76,7 +76,8 @@ Add `--source-prompt "<exact bookmark request>"` to anchor the bookmark to a
 uniquely matching user message, or `--source-timestamp <ISO timestamp>` when
 the exact source timestamp is known. If a prompt cannot be uniquely matched,
 the command warns and uses creation time. Existing notes also use creation
-time unless they have a source timestamp.
+time unless they have a source timestamp. `--tags` takes any number of short
+keywords for fast search later; they are deduplicated but kept as given.
 
 The commands below use the CLI installed in `.venv`.
 
@@ -84,14 +85,20 @@ Tag the current moment (an agent reads its own session id, e.g.
 `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, when available, and passes it in):
 
 ```bash
-.venv/bin/session-notes note create <session_id> "<name>" "<short_context>" [--group <group>]
+.venv/bin/session-notes note create <session_id> "<name>" "<short_context>" [--group <group>] [--tags <tag> [<tag> ...]]
 ```
 
-List notes, optionally filtered to one group or to only those not yet marked
-seen, ordered by creation time or name:
+List notes, optionally filtered to one group, to one tag, or to only those not
+yet marked seen, ordered by creation time or name:
 
 ```bash
-.venv/bin/session-notes note list [--group <group>] [--only-unseen] [--order-by created_at|name]
+.venv/bin/session-notes note list [--group <group>] [--tag <tag>] [--only-unseen] [--order-by created_at|name]
+```
+
+Replace a note's tags, or clear them by passing none:
+
+```bash
+.venv/bin/session-notes note set-tags <id> [<tag> ...]
 ```
 
 Read the original session's conversation from a note onward:

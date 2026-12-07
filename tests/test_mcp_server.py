@@ -25,10 +25,19 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("list_highlights", {tool.name for tool in tools.tools})
                 result = await client.call_tool("create_bookmark", {
                     "session_id": "test-session", "name": "Bookmark", "short_context": "context",
-                    "source_timestamp": "2026-01-01T00:00:00Z",
+                    "source_timestamp": "2026-01-01T00:00:00Z", "tags": ["queue", "urgent"],
                 })
                 self.assertFalse(result.is_error)
                 self.assertIn("created note 1", result.content[0].text)
+                result = await client.call_tool("list_bookmarks", {"tag": "urgent"})
+                self.assertIn("Bookmark", result.content[0].text)
+                self.assertIn("tags: queue, urgent", result.content[0].text)
+                result = await client.call_tool("list_bookmarks", {"tag": "missing"})
+                self.assertIn("no notes yet", result.content[0].text)
+                result = await client.call_tool("set_bookmark_tags", {"note_id": 1, "tags": ["renamed"]})
+                self.assertIn("set tags for note 1: renamed", result.content[0].text)
+                result = await client.call_tool("set_bookmark_tags", {"note_id": 1})
+                self.assertIn("cleared tags for note 1", result.content[0].text)
                 result = await client.call_tool("create_highlight", {
                     "name": "Queue", "purpose": "investigate", "prompt": "exact prompt",
                     "context": "context", "outcome": "fixed", "session_id": "test-session",

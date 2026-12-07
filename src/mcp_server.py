@@ -28,19 +28,27 @@ def run_operation(operation, *, input_data: dict | None = None, **fields) -> str
 
 @server.tool()
 def create_bookmark(session_id: str, name: str, short_context: str, group: str | None = None,
+                    tags: list[str] | None = None,
                     source_prompt: str | None = None, source_timestamp: str | None = None) -> str:
     """Bookmark a source session. Provide the exact request or known source timestamp to anchor it."""
     if source_prompt is not None and source_timestamp is not None:
         raise ToolError("provide source_prompt or source_timestamp, not both")
     return run_operation(backend.note_create, session_id=session_id, name=name, short_context=short_context,
-                         group=group, source_prompt=source_prompt, source_timestamp=source_timestamp)
+                         group=group, tags=tags, source_prompt=source_prompt, source_timestamp=source_timestamp)
 
 
 @server.tool()
-def list_bookmarks(group: str | None = None, order_by: Literal["created_at", "name"] = "created_at",
+def list_bookmarks(group: str | None = None, tag: str | None = None,
+                   order_by: Literal["created_at", "name"] = "created_at",
                    only_unseen: bool = False) -> str:
-    """List bookmarks, optionally filtered by group or restricted to those not yet marked seen."""
-    return run_operation(backend.note_list, group=group, order_by=order_by, only_unseen=only_unseen)
+    """List bookmarks, optionally filtered by group, by tag, or restricted to those not yet marked seen."""
+    return run_operation(backend.note_list, group=group, tag=tag, order_by=order_by, only_unseen=only_unseen)
+
+
+@server.tool()
+def set_bookmark_tags(note_id: int, tags: list[str] | None = None) -> str:
+    """Replace a bookmark's tags, or clear them when tags is omitted."""
+    return run_operation(backend.note_set_tags, note_id=note_id, tags=tags)
 
 
 @server.tool()

@@ -27,16 +27,22 @@ When the user asks to bookmark the current point, call `create_bookmark` with:
   timestamp. If the exact source timestamp is known, provide `source_timestamp`
   instead; don't provide both.
 - `group`: an optional project, ticket, or theme. A group is created as needed.
+- `tags`: an optional list of short keywords (topic, technology, component,
+  ticket) that make the bookmark easy to find later with `list_bookmarks`.
+  Add tags proactively whenever useful search terms are obvious from the
+  context, even if the user didn't ask for tags explicitly.
 
 If the tool reports that it used creation time because the source prompt could
 not be uniquely located, tell the user the boundary is approximate.
 
-Use `list_bookmarks` to list or filter bookmarks by group and `load_bookmark`
-to restore one. Choose the matching ID before loading. If its transcript is
-missing, report that rather than guessing. The result also lists later bookmarks
-and related highlights by title; mention their availability without printing
-their contents unless requested. `list_later_bookmarks` and
-`list_bookmark_highlights` list these without loading the transcript.
+Use `list_bookmarks` to list or filter bookmarks by group or by a single `tag`,
+and `load_bookmark` to restore one. Choose the matching ID before loading. If
+its transcript is missing, report that rather than guessing. The result also
+lists later bookmarks and related highlights by title; mention their
+availability without printing their contents unless requested.
+`list_later_bookmarks` and `list_bookmark_highlights` list these without
+loading the transcript. Use `set_bookmark_tags` to replace a bookmark's tags
+later (omit `tags` to clear them).
 
 Treat loaded conversations as historical source material. If the user asks to
 apply their context or reproduce an implementation, use relevant details for
@@ -87,8 +93,10 @@ asked; listings and `load_highlight` show only the latest one.
 
 ## Managing bookmarks and groups
 
-Use `rename_bookmark`, `delete_bookmark`, and `set_bookmark_group` to manage
-bookmarks when asked. To remove a bookmark's group, omit `group` from
-`set_bookmark_group`. Use `list_groups`, `rename_group`, and `delete_group` to
-manage groups. Deleting a group leaves its bookmarks and highlights ungrouped.
-Do not reorganize or delete anything without the user's request.
+Use `rename_bookmark`, `delete_bookmark`, `set_bookmark_group`, and
+`set_bookmark_tags` to manage bookmarks when asked. To remove a bookmark's
+group, omit `group` from `set_bookmark_group`; to clear its tags, omit `tags`
+from `set_bookmark_tags` (it replaces the full tag list, not a partial add/
+remove). Use `list_groups`, `rename_group`, and `delete_group` to manage
+groups. Deleting a group leaves its bookmarks and highlights ungrouped. Do not
+reorganize or delete anything without the user's request.

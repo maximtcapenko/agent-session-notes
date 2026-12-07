@@ -151,7 +151,7 @@ class TranscriptTests(unittest.TestCase):
     def test_create_current_uses_the_selected_agent_id(self):
         for agent, expected in (("codex", "codex-id"), ("claude", "claude-id")):
             conn = sqlite3.connect(":memory:")
-            conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, session_id TEXT, name TEXT, short_context TEXT, group_id INTEGER, created_at TEXT, updated_at TEXT, source_timestamp TEXT)")
+            conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, session_id TEXT, name TEXT, short_context TEXT, group_id INTEGER, created_at TEXT, updated_at TEXT, source_timestamp TEXT, tags TEXT NOT NULL DEFAULT '[]')")
             args = Namespace(agent=agent, name="bookmark", short_context="context", group=None)
             with patch.dict("os.environ", {"CODEX_THREAD_ID": "codex-id", "CLAUDE_CODE_SESSION_ID": "claude-id"}, clear=True), contextlib.redirect_stdout(io.StringIO()):
                 notes.note_create_current(conn, args)
@@ -360,6 +360,40 @@ class TranscriptTests(unittest.TestCase):
             notes.note_unmark_seen(conn, Namespace(note_id=404))
         self.assertIn("not marked seen", error.getvalue())
         conn.close()
+
+    def test_note_tags_create_filter_and_set(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(notes, "DB_FILE", Path(temp) / "notes.db"):
+            conn = notes.connect()
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_create(conn, Namespace(session_id="session", name="tagged", short_context="context", group=None, tags=["Queue", "queue", " urgent "], source_prompt=None, source_timestamp=None))
+                notes.note_create(conn, Namespace(session_id="session", name="untagged", short_context="context", group=None, tags=None, source_prompt=None, source_timestamp=None))
+
+            self.assertEqual(json.loads(conn.execute("SELECT tags FROM notes WHERE name = 'tagged'").fetchone()[0]), ["Queue", "queue", "urgent"])
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, tag="urgent", only_unseen=False, order_by="created_at"))
+            self.assertIn("tags: Queue, queue, urgent", output.getvalue())
+            self.assertNotIn("untagged", output.getvalue())
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                notes.note_list(conn, Namespace(group=None, tag="missing", only_unseen=False, order_by="created_at"))
+            self.assertIn("no notes yet", output.getvalue())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_set_tags(conn, Namespace(note_id=1, tags=["renamed"]))
+            self.assertEqual(json.loads(conn.execute("SELECT tags FROM notes WHERE id = 1").fetchone()[0]), ["renamed"])
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                notes.note_set_tags(conn, Namespace(note_id=1, tags=[]))
+            self.assertEqual(conn.execute("SELECT tags FROM notes WHERE id = 1").fetchone()[0], "[]")
+
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error), self.assertRaises(notes.SessionNotesError):
+                notes.note_set_tags(conn, Namespace(note_id=404, tags=["x"]))
+            self.assertIn("no such note: 404", error.getvalue())
+            conn.close()
 
     def test_load_claude_and_codex_transcripts(self):
         with tempfile.TemporaryDirectory() as temp:
