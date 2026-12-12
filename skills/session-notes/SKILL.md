@@ -18,14 +18,19 @@ user if unavailable. Never guess or use the most recent session as a substitute.
 
 ## Bookmarks
 
-When the user asks to bookmark the current point, call `create_bookmark` with:
+When the user asks to bookmark the current point or a past discussion/decision,
+call `create_bookmark` with:
 
 - `session_id`: the current conversation's ID.
 - `name`: a short label.
 - `short_context`: one or two sentences explaining why it matters.
-- `source_prompt`: the exact bookmark request, so the server can find its
-  timestamp. If the exact source timestamp is known, provide `source_timestamp`
-  instead; don't provide both.
+- `source_prompt`: the exact message that begins the context to preserve.
+  - For a bookmark of the current point, use the bookmark request.
+  - When saving a discussion or decision, use the earliest relevant message in
+    that discussion so loading the bookmark includes the preceding reasoning.
+  - If the exact source timestamp is known, provide `source_timestamp` instead.
+    Do not provide both.
+  - Never guess an unavailable anchor.
 - `group`: an optional project, ticket, or theme. A group is created as needed.
 - `tags`: an optional list of short keywords (topic, technology, component,
   ticket) that make the bookmark easy to find later with `list_bookmarks`.
