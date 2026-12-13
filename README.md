@@ -10,24 +10,31 @@ stored in a local SQLite database (`~/.session-notes/notes.db`, raw `sqlite3` fr
 library, no ORM, no migration framework - the schema is small and local, not
 deployed anywhere).
 
-The optional local MCP server exposes the same database to MCP-compatible
-agents. The skill uses MCP tools; the CLI also remains available for manual use.
+A local MCP server exposes the database to MCP-compatible agents. The CLI
+also remains available for manual use, but the skill below relies on the MCP
+server and will not fall back to the CLI, so set up the server (see
+[Local MCP server](#local-mcp-server)) before or alongside installing the
+skill - installing only the skill leaves it unable to do anything.
 
 Packaged as an installable [Agent Skill](https://agentskills.io)
 (`skills/session-notes/SKILL.md`), so an agent calls it on its own when the
 user asks to bookmark or recall a moment, instead of you running the script
-by hand. Install with either:
+by hand. Install the skill with either:
 
 ```bash
-npx skills add maximtcapenko/session-notes
+npx skills add maximtcapenko/agent-session-notes
 # or
-gh skill install maximtcapenko/session-notes
+gh skill install maximtcapenko/agent-session-notes
 ```
 
-For Codex CLI, install the skill and start a new session so Codex discovers it.
-Ask Codex to bookmark or restore a moment; it uses `CODEX_THREAD_ID` when
-available. If the session ID is unavailable, provide it explicitly (for example,
-from `codex resume`). Notes can be restored across supported agents.
+Then set up the [Local MCP server](#local-mcp-server) and configure your agent
+to connect to it - the skill has nothing to call until that's done.
+
+For Codex CLI, install the skill and MCP server, then start a new session so
+Codex discovers both. Ask Codex to bookmark or restore a moment; it uses
+`CODEX_THREAD_ID` when available. If the session ID is unavailable, provide it
+explicitly (for example, from `codex resume`). Notes can be restored across
+supported agents.
 
 ## Local MCP server
 
@@ -42,7 +49,7 @@ python3 -m venv .venv
 Configure your agent to start the stdio server using absolute paths. For Codex:
 
 ```bash
-codex mcp add session-notes -- /absolute/path/to/session-notes/.venv/bin/session-notes-mcp
+codex mcp add session-notes -- /absolute/path/to/agent-session-notes/.venv/bin/session-notes-mcp
 ```
 
 For other MCP clients, use their stdio configuration with the absolute path to
